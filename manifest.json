@@ -1,8 +1,8 @@
 {
   "id": "vault-cli-agent",
   "name": "Vault CLI Agent",
-  "version": "0.1.0",
-  "minAppVersion": "1.6.0",
+  "version": "0.1.1",
+  "minAppVersion": "1.7.2",
   "description": "Multi-provider AI agent sidebar powered by your local subscription CLIs with focused-note context, marked text excerpts, and vault traversal.",
   "author": "Ossian Hempel",
   "authorUrl": "https://github.com/ossianhempel",

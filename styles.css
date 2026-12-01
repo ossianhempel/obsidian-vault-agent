@@ -1,10 +1,10 @@
 /* Vault Agent — Obsidian Plugin Styles */
 
-.vault-agent-root {
+.workspace-leaf-content .view-content.vault-agent-root {
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: 0 !important;
+  padding: 0;
   overflow: hidden;
   font-size: var(--font-ui-small);
 }
@@ -454,12 +454,15 @@
   border-color: var(--interactive-accent);
 }
 
-.vault-agent-input {
+.vault-agent-root textarea.vault-agent-input,
+.vault-agent-root textarea.vault-agent-input:hover,
+.vault-agent-root textarea.vault-agent-input:focus,
+.vault-agent-root textarea.vault-agent-input:active {
   width: 100%;
   resize: none;
-  border: none !important;
-  box-shadow: none !important;
-  background: transparent !important;
+  border: none;
+  box-shadow: none;
+  background: transparent;
   padding: 2px 0;
   font-size: var(--font-ui-small);
   line-height: 1.45;
@@ -551,9 +554,10 @@
   height: 14px;
 }
 
-.vault-agent-send-btn.is-stop {
-  background: var(--text-error) !important;
-  color: var(--text-on-accent) !important;
+.vault-agent-root button.vault-agent-send-btn.mod-cta.is-stop,
+.vault-agent-root button.vault-agent-send-btn.mod-cta.is-stop:hover {
+  background: var(--text-error);
+  color: var(--text-on-accent);
 }
 
 /* Editor Highlight for Marked/Attached Snippets */

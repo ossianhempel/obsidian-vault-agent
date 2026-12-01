@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 - 2026-12-01
+
+- Raise minimum Obsidian version to 1.7.2, where `Workspace.revealLeaf` returns a promise.
+- Remove `!important` from styles; overrides now use selector specificity.
+
 ## 0.1.0 - 2026-11-24
 
 - Initial release of Vault Agent for Obsidian desktop.

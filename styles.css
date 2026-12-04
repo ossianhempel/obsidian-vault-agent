@@ -634,13 +634,6 @@
   background: var(--background-secondary);
 }
 
-.vault-agent-status-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-}
 
 .vault-agent-cli-grid {
   display: flex;
@@ -670,10 +663,6 @@
   background: var(--text-faint);
 }
 
-.vault-agent-cli-name {
-  font-weight: 600;
-  min-width: 115px;
-}
 
 .vault-agent-cli-path {
   color: var(--text-muted);

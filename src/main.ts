@@ -51,6 +51,7 @@ export default class VaultAgentPlugin extends Plugin {
     obsidianSkillContent: null,
   };
 
+  private settingTab: VaultAgentSettingTab | null = null;
   private lastActiveFile: TFile | null = null;
   private draftSnippets: TextSnippetAttachment[] = [];
   private liveSelection: LiveSelectionPreview | null = null;
@@ -74,7 +75,8 @@ export default class VaultAgentPlugin extends Plugin {
       (leaf) => new VaultAgentChatView(leaf, this),
     );
 
-    this.addSettingTab(new VaultAgentSettingTab(this.app, this));
+    this.settingTab = new VaultAgentSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
 
     this.addRibbonIcon("sparkles", "Open Vault CLI Agent", () => {
       void this.activateView(true);
@@ -231,6 +233,7 @@ export default class VaultAgentPlugin extends Plugin {
       }
     }
 
+    this.settingTab?.refreshDefinitions();
     this.notifyViewsUpdated();
   }
 

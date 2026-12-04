@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - 2026-12-04
+
+- Settings use Obsidian's declarative settings API, so they show up in settings search on Obsidian 1.13 and later. Older versions render the same settings through a fallback.
+- The CLI status list refreshes once CLI detection finishes.
+
 ## 0.1.1 - 2026-12-01
 
 - Raise minimum Obsidian version to 1.7.2, where `Workspace.revealLeaf` returns a promise.

@@ -1,11 +1,5 @@
-import { App, Notice, PluginSettingTab, Setting, requireApiVersion } from "obsidian";
-import type {
-  SettingControl,
-  SettingDefinition,
-  SettingDefinitionGroup,
-  SettingDefinitionItem,
-  SettingGroup,
-} from "obsidian";
+import { App, Notice, PluginSettingTab } from "obsidian";
+import type { SettingDefinition, SettingDefinitionGroup, SettingDefinitionItem } from "obsidian";
 import { PROVIDER_META, PROVIDER_ORDER } from "../providers/catalog";
 import type { AgentMode, ProviderId, VaultAgentSettings } from "../types";
 import type VaultAgentPlugin from "../main";
@@ -33,11 +27,7 @@ function asText(value: unknown): string {
   return "";
 }
 
-/**
- * Settings are declared once in getSettingDefinitions(). Obsidian 1.13+ renders
- * and indexes them for settings search; display() renders the same definitions
- * on older versions (minAppVersion is below 1.13).
- */
+/** Settings are declared in getSettingDefinitions(), which Obsidian renders and indexes for search. */
 export class VaultAgentSettingTab extends PluginSettingTab {
   constructor(
     app: App,
@@ -227,27 +217,9 @@ export class VaultAgentSettingTab extends PluginSettingTab {
    * detection has finished.
    */
   refreshDefinitions(): void {
-    if (requireApiVersion("1.13.0")) this.update();
+    this.update();
   }
 
-  /** Fallback for Obsidian < 1.13, which has no declarative settings renderer. */
-  display(): void {
-    if (requireApiVersion("1.13.0")) {
-      super.display();
-      return;
-    }
-    const { containerEl } = this;
-    containerEl.empty();
-    containerEl.addClass("vault-agent-settings");
-    for (const item of this.getSettingDefinitions()) {
-      if ("type" in item && item.type === "page") continue;
-      if ("type" in item) {
-        this.renderLegacyGroup(item);
-      } else {
-        this.renderLegacyDefinition(item);
-      }
-    }
-  }
 
   private statusGroup(): SettingDefinitionGroup {
     const vk = this.plugin.vaultKnowledge;
@@ -294,7 +266,7 @@ export class VaultAgentSettingTab extends PluginSettingTab {
                 btn.setDisabled(true).setButtonText("Scanning…");
                 void this.plugin.refreshProviders().then(() => {
                   new Notice("Refreshed CLI providers and model catalogs.");
-                  this.rerender();
+                  this.refreshDefinitions();
                 });
               }),
             );
@@ -327,71 +299,5 @@ export class VaultAgentSettingTab extends PluginSettingTab {
       options[pid] = `${PROVIDER_META[pid].displayName}${suffix}`;
     }
     return options;
-  }
-
-  private rerender(): void {
-    this.refreshDefinitions();
-    this.display();
-  }
-
-  private renderLegacyGroup(group: SettingDefinitionGroup): void {
-    if (group.heading) new Setting(this.containerEl).setName(group.heading).setHeading();
-    for (const item of group.items ?? []) {
-      if ("type" in item) continue;
-      this.renderLegacyDefinition(item);
-    }
-  }
-
-  private renderLegacyDefinition(def: SettingDefinition): void {
-    const setting = new Setting(this.containerEl).setName(def.name);
-    if (def.desc) setting.setDesc(def.desc);
-
-    if (def.render) {
-      def.render(setting, undefined as unknown as SettingGroup);
-    } else if (def.action) {
-      const action = def.action;
-      setting.addButton((btn) => btn.setButtonText(def.name).onClick(() => action(btn.buttonEl, 0)));
-    } else if (def.control) {
-      this.renderLegacyControl(setting, def.control);
-    }
-  }
-
-  private renderLegacyControl(setting: Setting, control: SettingControl): void {
-    const current = this.getControlValue(control.key) ?? control.defaultValue;
-    const commit = async (value: unknown): Promise<void> => {
-      const validate = control.validate as ((v: unknown) => string | void | Promise<string | void>) | undefined;
-      const error = validate ? await validate(value) : undefined;
-      if (error) return;
-      await this.setControlValue(control.key, value);
-    };
-
-    switch (control.type) {
-      case "toggle":
-        setting.addToggle((t) => t.setValue(Boolean(current)).onChange(commit));
-        break;
-      case "dropdown":
-        setting.addDropdown((dd) => dd.addOptions(control.options).setValue(asText(current)).onChange(commit));
-        break;
-      case "number":
-        setting.addText((t) => {
-          t.setValue(asText(current));
-          if (control.placeholder) t.setPlaceholder(control.placeholder);
-          t.onChange((val) => commit(Number.parseInt(val, 10)));
-        });
-        break;
-      case "textarea":
-        setting.addTextArea((area) => {
-          area.setValue(asText(current)).onChange(commit);
-          if (control.placeholder) area.setPlaceholder(control.placeholder);
-          area.inputEl.rows = control.rows ?? 4;
-          area.inputEl.addClass("vault-agent-textarea-full");
-        });
-        break;
-      default:
-        setting.addText((t) => {
-          t.setValue(asText(current)).onChange(commit);
-          if ("placeholder" in control && control.placeholder) t.setPlaceholder(control.placeholder);
-        });
-    }
   }
 }

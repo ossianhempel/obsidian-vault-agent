@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 - 2026-12-04
+
+- Requires Obsidian 1.13.0 or later. Removed the settings fallback for older versions.
+
 ## 0.1.2 - 2026-12-04
 
 - Settings use Obsidian's declarative settings API, so they show up in settings search on Obsidian 1.13 and later. Older versions render the same settings through a fallback.

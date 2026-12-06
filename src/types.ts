@@ -58,6 +58,22 @@ export interface ActiveFileContext {
   totalChars?: number;
 }
 
+export interface LinkedFileContext {
+  filePath: string;
+  title: string;
+  tags: string[];
+  heading?: string;
+  content: string;
+  truncated?: boolean;
+  totalChars?: number;
+}
+
+export interface LinkedFileRef {
+  filePath: string;
+  title: string;
+  heading?: string;
+}
+
 export interface ToolActivityItem {
   id: string;
   name: string;
@@ -75,6 +91,9 @@ export interface ChatMessage {
   effort?: EffortLevel;
   mode?: AgentMode;
   activeFilePath?: string | null;
+  /** Source note path used to resolve relative/heading wikilinks when the active file was not attached */
+  linkSourcePath?: string;
+  linkedFiles?: LinkedFileRef[];
   snippets?: TextSnippetAttachment[];
   activities?: ToolActivityItem[];
   thinking?: string;

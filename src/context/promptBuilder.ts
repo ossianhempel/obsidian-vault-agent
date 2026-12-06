@@ -2,6 +2,7 @@ import type {
   ActiveFileContext,
   AgentMode,
   ChatMessage,
+  LinkedFileContext,
   TextSnippetAttachment,
   VaultAgentSettings,
 } from "../types";
@@ -14,6 +15,7 @@ export interface PromptBuildInput {
   configDir?: string;
   mode: AgentMode;
   activeFile: ActiveFileContext | null;
+  linkedFiles?: LinkedFileContext[];
   snippets: TextSnippetAttachment[];
   settings: VaultAgentSettings;
   obsidianCliAvailable: boolean;
@@ -162,6 +164,27 @@ function formatActiveFileXml(activeFile: ActiveFileContext): string {
   return `<focused_obsidian_file ${attrs.join(" ")} />`;
 }
 
+function formatLinkedFileXml(linkedFile: LinkedFileContext, index: number): string {
+  const attrs: string[] = [
+    `index="${index + 1}"`,
+    `path="${escapeAttr(linkedFile.filePath)}"`,
+    `title="${escapeAttr(linkedFile.title)}"`,
+  ];
+  if (linkedFile.heading) {
+    attrs.push(`section="${escapeAttr(linkedFile.heading)}"`);
+  }
+  if (linkedFile.tags.length > 0) {
+    attrs.push(`tags="${escapeAttr(linkedFile.tags.join(", "))}"`);
+  }
+  if (linkedFile.truncated) {
+    attrs.push(`truncated="true"`);
+    if (linkedFile.totalChars !== undefined) {
+      attrs.push(`total_chars="${linkedFile.totalChars}"`);
+    }
+  }
+  return `<linked_obsidian_file ${attrs.join(" ")}>\n${linkedFile.content}\n</linked_obsidian_file>`;
+}
+
 function formatPriorHistory(messages: ChatMessage[]): string {
   const recent = messages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -170,12 +193,20 @@ function formatPriorHistory(messages: ChatMessage[]): string {
   const formatted = recent
     .map((m) => {
       const role = m.role === "user" ? "User" : "Assistant";
-      const snippetNote =
-        m.snippets && m.snippets.length > 0
-          ? ` [attached ${m.snippets.length} excerpt(s): ${m.snippets.map((s) => `${s.filePath}:L${s.startLine}-${s.endLine}`).join(", ")}]`
-          : "";
+      const attachmentNotes: string[] = [];
+      if (m.linkedFiles && m.linkedFiles.length > 0) {
+        attachmentNotes.push(
+          `linked ${m.linkedFiles.length} note(s): ${m.linkedFiles.map((f) => (f.heading ? `${f.filePath}#${f.heading}` : f.filePath)).join(", ")}`,
+        );
+      }
+      if (m.snippets && m.snippets.length > 0) {
+        attachmentNotes.push(
+          `attached ${m.snippets.length} excerpt(s): ${m.snippets.map((s) => `${s.filePath}:L${s.startLine}-${s.endLine}`).join(", ")}`,
+        );
+      }
+      const attachmentNote = attachmentNotes.length > 0 ? ` [${attachmentNotes.join("; ")}]` : "";
       const body = m.content.length > 2500 ? `${m.content.slice(0, 2500)}\n...[truncated]` : m.content;
-      return `${role}${snippetNote}:\n${body}`;
+      return `${role}${attachmentNote}:\n${body}`;
     })
     .join("\n\n");
   return `<prior_conversation_context>\n${formatted}\n</prior_conversation_context>`;
@@ -214,6 +245,11 @@ export function buildUserTurnPrompt(input: PromptBuildInput): {
   const contextParts: string[] = [];
   if (input.activeFile) {
     contextParts.push(formatActiveFileXml(input.activeFile));
+  }
+  if (input.linkedFiles && input.linkedFiles.length > 0) {
+    contextParts.push(
+      input.linkedFiles.map((linked, idx) => formatLinkedFileXml(linked, idx)).join("\n\n"),
+    );
   }
   if (input.snippets.length > 0) {
     contextParts.push(

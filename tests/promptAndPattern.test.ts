@@ -112,6 +112,50 @@ describe("prompt builder", () => {
     expect(turn2.prompt).not.toContain("<system_instructions>");
     expect(turn2.prompt).toBe("Follow up");
   });
+
+  it("includes [[linked pages]] in obsidian_context and prior conversation history", () => {
+    const built = buildUserTurnPrompt({
+      userMessage: "Compare this with [[Atomic Habits]] and [[Deep Work#Attention Residue]]",
+      vaultName: "second-brain",
+      vaultRootPath: "/vault",
+      mode: "ask",
+      activeFile: null,
+      linkedFiles: [
+        {
+          filePath: "Books/Atomic Habits.md",
+          title: "Atomic Habits",
+          tags: ["books", "habits"],
+          content: "# Atomic Habits\n\nTiny changes compound.",
+        },
+        {
+          filePath: "Notes/Deep Work.md",
+          title: "Deep Work",
+          tags: [],
+          heading: "Attention Residue",
+          content: "## Attention Residue\n\nTask switching degrades focus.",
+        },
+      ],
+      snippets: [],
+      priorHistory: [
+        {
+          id: "u-1",
+          role: "user",
+          content: "Earlier question about [[Atomic Habits]]",
+          timestamp: 1,
+          linkedFiles: [{ filePath: "Books/Atomic Habits.md", title: "Atomic Habits" }],
+        },
+      ],
+      settings: DEFAULT_SETTINGS,
+      obsidianCliAvailable: true,
+      hasNativeSystemPrompt: true,
+    });
+
+    expect(built.prompt).toContain('<linked_obsidian_file index="1" path="Books/Atomic Habits.md" title="Atomic Habits" tags="books, habits">');
+    expect(built.prompt).toContain("Tiny changes compound.");
+    expect(built.prompt).toContain('<linked_obsidian_file index="2" path="Notes/Deep Work.md" title="Deep Work" section="Attention Residue">');
+    expect(built.prompt).toContain("Task switching degrades focus.");
+    expect(built.prompt).toContain("[linked 1 note(s): Books/Atomic Habits.md]");
+  });
 });
 
 describe("stripFrontmatter", () => {

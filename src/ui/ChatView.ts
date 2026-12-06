@@ -3,11 +3,13 @@ import {
   ItemView,
   MarkdownRenderer,
   Notice,
+  Scope,
   TFile,
   WorkspaceLeaf,
   setIcon,
 } from "obsidian";
 import { buildUserTurnPrompt } from "../context/promptBuilder";
+import { extractWikilinks } from "../context/wikilinks";
 import { PROVIDER_META, PROVIDER_ORDER } from "../providers/catalog";
 import {
   providerSupportsNativeSystemPrompt,
@@ -19,11 +21,14 @@ import type {
   ChatMessage,
   ChatSession,
   EffortLevel,
+  LinkedFileContext,
+  LinkedFileRef,
   ModelInfo,
   ProviderId,
   ToolActivityItem,
 } from "../types";
 import type VaultAgentPlugin from "../main";
+import { WikilinkSuggestPopover } from "./WikilinkSuggestPopover";
 
 export const VIEW_TYPE_VAULT_AGENT = "vault-agent-chat-view";
 
@@ -61,6 +66,9 @@ export class VaultAgentChatView extends ItemView {
 
   private activeTurn: RunningTurn | null = null;
   private activeFileIncludedOverride: boolean | null = null;
+  private wikilinkSuggest: WikilinkSuggestPopover | null = null;
+  private linkedDraftFiles: Array<{ file: TFile; heading?: string }> = [];
+  private dismissedLinkedPaths = new Set<string>();
   private renderComponent = new Component();
   private userScrolledUp = false;
   private streamRenderTimer: number | null = null;
@@ -74,6 +82,17 @@ export class VaultAgentChatView extends ItemView {
     private readonly plugin: VaultAgentPlugin,
   ) {
     super(leaf);
+    this.scope = new Scope(this.app.scope);
+    this.scope.register(["Mod"], "N", (event) => {
+      if (!event.repeat) {
+        void this.startNewChat();
+      }
+      return false;
+    });
+    // Obsidian routes view hotkeys through the active leaf.
+    this.registerDomEvent(this.containerEl, "focusin", () => {
+      this.app.workspace.setActiveLeaf(this.leaf);
+    });
   }
 
   getViewType(): string {
@@ -102,6 +121,8 @@ export class VaultAgentChatView extends ItemView {
 
   async onClose(): Promise<void> {
     this.stopCurrentTurn();
+    this.wikilinkSuggest?.destroy();
+    this.wikilinkSuggest = null;
     if (this.streamRenderTimer !== null) {
       window.clearTimeout(this.streamRenderTimer);
       this.streamRenderTimer = null;
@@ -149,12 +170,7 @@ export class VaultAgentChatView extends ItemView {
     });
     setIcon(newBtn, "plus");
     newBtn.addEventListener("click", () => {
-      if (this.activeTurn) {
-        this.stopCurrentTurn();
-      }
-      void this.plugin.createNewSession().then(() => {
-        this.focusInput();
-      });
+      void this.startNewChat();
     });
 
     const clearBtn = actions.createEl("button", {
@@ -168,6 +184,12 @@ export class VaultAgentChatView extends ItemView {
       }
       void this.plugin.deleteActiveSession();
     });
+  }
+
+  private async startNewChat(): Promise<void> {
+    this.stopCurrentTurn();
+    await this.plugin.createNewSession();
+    this.focusInput();
   }
 
   private buildMessagesContainer(): void {
@@ -186,25 +208,57 @@ export class VaultAgentChatView extends ItemView {
 
     this.contextTrayEl = composerWrap.createDiv({ cls: "vault-agent-context-tray" });
 
-    const box = composerWrap.createDiv({ cls: "vault-agent-composer-box" });
+    const composerAnchor = composerWrap.createDiv({ cls: "vault-agent-composer-anchor" });
+    const box = composerAnchor.createDiv({ cls: "vault-agent-composer-box" });
     this.inputEl = box.createEl("textarea", {
       cls: "vault-agent-input",
       attr: {
         placeholder:
-          "Ask about your note, attached excerpts, or vault… (Enter to send, Shift+Enter for newline)",
+          "Ask about your note, type [[ to link pages, or attach excerpts… (Enter to send, Shift+Enter for newline)",
         rows: "2",
       },
     });
 
+    this.wikilinkSuggest = new WikilinkSuggestPopover(
+      this.app,
+      composerAnchor,
+      this.inputEl,
+      () => this.plugin.getActiveFile()?.path ?? "",
+      (file) => {
+        this.dismissedLinkedPaths.delete(file.path);
+        this.autoResizeInput();
+        this.syncLinkedPagesFromInput();
+      },
+    );
+
     this.inputEl.addEventListener("input", () => {
       this.autoResizeInput();
+      this.wikilinkSuggest?.update();
+      this.syncLinkedPagesFromInput();
+    });
+
+    this.inputEl.addEventListener("click", () => {
+      this.wikilinkSuggest?.update();
+    });
+
+    this.inputEl.addEventListener("keyup", (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+        this.wikilinkSuggest?.update();
+      }
+    });
+
+    this.inputEl.addEventListener("blur", () => {
+      this.wikilinkSuggest?.close();
     });
 
     this.inputEl.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (this.wikilinkSuggest?.handleKeyDown(e)) {
+        return;
+      }
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         void this.handleSend();
-      } else if (e.key === "Escape" && this.activeTurn) {
+      } else if (e.key === "Escape" && !e.isComposing && this.activeTurn) {
         e.preventDefault();
         this.stopCurrentTurn();
       }
@@ -394,11 +448,75 @@ export class VaultAgentChatView extends ItemView {
     return this.plugin.settings.autoAttachActiveFile;
   }
 
+  private syncLinkedPagesFromInput(): void {
+    const text = this.inputEl?.value ?? "";
+    const links = extractWikilinks(text);
+    const activeFile = this.plugin.getActiveFile();
+    const sourcePath = activeFile?.path ?? "";
+
+    const seenPaths = new Set<string>();
+    const byPath = new Map<string, { file: TFile; heading?: string }>();
+
+    for (const link of links) {
+      const resolved = link.target
+        ? this.app.metadataCache.getFirstLinkpathDest(link.target, sourcePath)
+        : activeFile;
+      if (!(resolved instanceof TFile) || resolved.extension !== "md") continue;
+
+      seenPaths.add(resolved.path);
+      if (this.dismissedLinkedPaths.has(resolved.path)) continue;
+
+      const existing = byPath.get(resolved.path);
+      if (!existing) {
+        byPath.set(resolved.path, { file: resolved, heading: link.heading });
+      } else if (!existing.heading && link.heading) {
+        existing.heading = link.heading;
+      }
+    }
+
+    // Re-enable auto-attachment if a previously dismissed link is removed and re-typed later
+    for (const dismissedPath of Array.from(this.dismissedLinkedPaths)) {
+      if (!seenPaths.has(dismissedPath)) {
+        this.dismissedLinkedPaths.delete(dismissedPath);
+      }
+    }
+
+    const nextList = Array.from(byPath.values());
+    const prevKey = this.linkedDraftFiles
+      .map((e) => `${e.file.path}#${e.heading ?? ""}`)
+      .join("\n");
+    const nextKey = nextList
+      .map((e) => `${e.file.path}#${e.heading ?? ""}`)
+      .join("\n");
+
+    if (prevKey !== nextKey) {
+      this.linkedDraftFiles = nextList;
+      this.renderContextTray();
+    }
+  }
+
+  private getEffectiveLinkedDraftFiles(
+    activeFile: TFile | null,
+  ): Array<{ file: TFile; heading?: string }> {
+    const activeAlreadyFull =
+      Boolean(activeFile) &&
+      this.isActiveFileIncluded() &&
+      this.plugin.settings.includeActiveFileContent;
+
+    return this.linkedDraftFiles.filter((entry) => {
+      if (activeAlreadyFull && activeFile && entry.file.path === activeFile.path && !entry.heading) {
+        return false;
+      }
+      return true;
+    });
+  }
+
   private renderContextTray(): void {
     this.contextTrayEl.empty();
 
     const activeFile = this.plugin.getActiveFile();
     const liveSelection = this.plugin.getLiveSelectionPreview();
+    const linkedFiles = this.getEffectiveLinkedDraftFiles(activeFile);
     const snippets = this.plugin.getDraftSnippets();
 
     const row = this.contextTrayEl.createDiv({ cls: "vault-agent-chip-row" });
@@ -484,7 +602,51 @@ export class VaultAgentChatView extends ItemView {
       });
     }
 
-    // 4. Attached marked text snippet chips
+    // 4. Linked [[page]] context chips
+    if (linkedFiles.length > 0) {
+      const linkedRow = this.contextTrayEl.createDiv({ cls: "vault-agent-chip-row" });
+      for (const entry of linkedFiles) {
+        const chip = linkedRow.createDiv({
+          cls: "vault-agent-chip vault-agent-chip-linked",
+          attr: {
+            title: `Linked page added to context: ${entry.file.path}${entry.heading ? `#${entry.heading}` : ""}`,
+          },
+        });
+
+        const linkIcon = chip.createSpan({ cls: "vault-agent-chip-icon" });
+        setIcon(linkIcon, "link");
+
+        const labelText = this.formatFileTarget(entry.file.basename, entry.heading);
+        const label = chip.createSpan({
+          text: labelText,
+          cls: "vault-agent-chip-label",
+        });
+        label.addEventListener("click", () => {
+          void this.app.workspace.openLinkText(
+            this.formatFileTarget(entry.file.path, entry.heading),
+            "",
+            false,
+          );
+        });
+
+        const rmBtn = chip.createEl("button", {
+          cls: "vault-agent-chip-action",
+          attr: {
+            type: "button",
+            "aria-label": "Exclude linked page from context",
+            title: "Exclude linked page from context",
+          },
+        });
+        setIcon(rmBtn, "x");
+        rmBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.dismissedLinkedPaths.add(entry.file.path);
+          this.syncLinkedPagesFromInput();
+        });
+      }
+    }
+
+    // 5. Attached marked text snippet chips
     if (snippets.length > 0) {
       const snipRow = this.contextTrayEl.createDiv({ cls: "vault-agent-chip-row" });
       for (const snip of snippets) {
@@ -589,6 +751,7 @@ export class VaultAgentChatView extends ItemView {
       btn.addEventListener("click", () => {
         this.inputEl.value = prompt;
         this.autoResizeInput();
+        this.syncLinkedPagesFromInput();
         this.focusInput();
       });
     }
@@ -600,7 +763,11 @@ export class VaultAgentChatView extends ItemView {
     });
 
     if (msg.role === "user") {
-      if (msg.activeFilePath || (msg.snippets && msg.snippets.length > 0)) {
+      if (
+        msg.activeFilePath ||
+        (msg.linkedFiles && msg.linkedFiles.length > 0) ||
+        (msg.snippets && msg.snippets.length > 0)
+      ) {
         const metaRow = row.createDiv({ cls: "vault-agent-msg-attachments" });
         if (msg.activeFilePath) {
           const badge = metaRow.createSpan({
@@ -611,6 +778,20 @@ export class VaultAgentChatView extends ItemView {
             if (msg.activeFilePath) {
               void this.app.workspace.openLinkText(msg.activeFilePath, "", false);
             }
+          });
+        }
+        for (const linked of msg.linkedFiles ?? []) {
+          const badge = metaRow.createSpan({
+            cls: "vault-agent-msg-badge is-linked",
+            text: `🔗 ${this.formatFileTarget(linked.title, linked.heading)}`,
+            attr: { title: this.formatFileTarget(linked.filePath, linked.heading) },
+          });
+          badge.addEventListener("click", () => {
+            void this.app.workspace.openLinkText(
+              this.formatFileTarget(linked.filePath, linked.heading),
+              "",
+              false,
+            );
           });
         }
         for (const snip of msg.snippets ?? []) {
@@ -626,7 +807,11 @@ export class VaultAgentChatView extends ItemView {
       }
 
       const body = row.createDiv({ cls: "vault-agent-msg-body vault-agent-user-bubble" });
-      body.setText(msg.content);
+      this.renderUserMessageContent(
+        body,
+        msg.content,
+        msg.activeFilePath ?? msg.linkSourcePath ?? "",
+      );
       return;
     }
 
@@ -738,6 +923,58 @@ export class VaultAgentChatView extends ItemView {
     }
   }
 
+  private renderUserMessageContent(
+    container: HTMLElement,
+    content: string,
+    sourcePath: string,
+  ): void {
+    const links = extractWikilinks(content);
+    if (links.length === 0) {
+      container.setText(content);
+      return;
+    }
+
+    let cursor = 0;
+    for (const link of links) {
+      if (link.start > cursor) {
+        container.appendText(content.slice(cursor, link.start));
+      }
+
+      const href = `${link.target}${link.subpath ?? ""}`;
+      const displayLabel = link.alias ?? (link.target ? href : link.subpath ?? link.raw);
+      const resolved = link.target
+        ? this.app.metadataCache.getFirstLinkpathDest(link.target, sourcePath)
+        : sourcePath
+          ? this.app.vault.getAbstractFileByPath(sourcePath)
+          : null;
+
+      const anchor = container.createEl("a", {
+        cls: `internal-link vault-agent-user-wikilink${resolved ? "" : " is-unresolved"}`,
+        text: displayLabel,
+        attr: {
+          "data-href": href,
+          href,
+          title: resolved instanceof TFile ? `${resolved.path}${link.subpath ?? ""}` : href,
+        },
+      });
+      anchor.addEventListener("click", (evt) => {
+        evt.preventDefault();
+        const mouseEvt = evt as MouseEvent;
+        void this.app.workspace.openLinkText(
+          href,
+          sourcePath,
+          mouseEvt.metaKey || mouseEvt.ctrlKey,
+        );
+      });
+
+      cursor = link.end;
+    }
+
+    if (cursor < content.length) {
+      container.appendText(content.slice(cursor));
+    }
+  }
+
   private async renderMarkdownInto(
     container: HTMLElement,
     markdown: string,
@@ -831,9 +1068,11 @@ export class VaultAgentChatView extends ItemView {
     }
   }
 
-  private async buildActiveFileContext(file: TFile | null): Promise<ActiveFileContext | null> {
-    if (!file || !this.isActiveFileIncluded()) return null;
+  private formatFileTarget(base: string, heading?: string): string {
+    return heading ? `${base}#${heading}` : base;
+  }
 
+  private extractFileTags(file: TFile): string[] {
     const cache = this.app.metadataCache.getFileCache(file);
     const tags: string[] = [];
     const fmTags: unknown = cache?.frontmatter?.tags;
@@ -846,6 +1085,28 @@ export class VaultAgentChatView extends ItemView {
       const cleaned = inlineTag.tag.replace(/^#/, "");
       if (!tags.includes(cleaned)) tags.push(cleaned);
     }
+    return tags;
+  }
+
+  private async readTruncatedFileContent(
+    file: TFile,
+  ): Promise<{ content: string; truncated: boolean; totalChars: number }> {
+    const raw = await this.app.vault.cachedRead(file);
+    const maxChars = this.plugin.settings.maxActiveFileChars;
+    if (raw.length > maxChars) {
+      return {
+        content: `${raw.slice(0, maxChars)}\n\n... [truncated after ${maxChars} of ${raw.length} chars; read full file at ${file.path} if needed]`,
+        truncated: true,
+        totalChars: raw.length,
+      };
+    }
+    return { content: raw, truncated: false, totalChars: raw.length };
+  }
+
+  private async buildActiveFileContext(file: TFile | null): Promise<ActiveFileContext | null> {
+    if (!file || !this.isActiveFileIncluded()) return null;
+
+    const tags = this.extractFileTags(file);
 
     const cursorLine = this.plugin.getActiveCursorLine(file.path);
     const activeHeading =
@@ -853,20 +1114,9 @@ export class VaultAgentChatView extends ItemView {
         ? this.plugin.resolveHeadingForLine(file, cursorLine)
         : undefined;
 
-    let content: string | undefined;
-    let truncated = false;
-    let totalChars: number | undefined;
-    if (this.plugin.settings.includeActiveFileContent) {
-      const raw = await this.app.vault.cachedRead(file);
-      totalChars = raw.length;
-      const maxChars = this.plugin.settings.maxActiveFileChars;
-      if (raw.length > maxChars) {
-        content = `${raw.slice(0, maxChars)}\n\n... [truncated after ${maxChars} of ${raw.length} chars; read full file at ${file.path} if needed]`;
-        truncated = true;
-      } else {
-        content = raw;
-      }
-    }
+    const body = this.plugin.settings.includeActiveFileContent
+      ? await this.readTruncatedFileContent(file)
+      : undefined;
 
     return {
       filePath: file.path,
@@ -875,9 +1125,27 @@ export class VaultAgentChatView extends ItemView {
       tags,
       cursorLine,
       activeHeading,
-      content,
-      truncated,
-      totalChars,
+      content: body?.content,
+      truncated: body?.truncated ?? false,
+      totalChars: body?.totalChars,
+    };
+  }
+
+  private async buildLinkedFileContext(
+    file: TFile,
+    heading?: string,
+  ): Promise<LinkedFileContext> {
+    const tags = this.extractFileTags(file);
+    const body = await this.readTruncatedFileContent(file);
+
+    return {
+      filePath: file.path,
+      title: file.basename,
+      tags,
+      heading,
+      content: body.content,
+      truncated: body.truncated,
+      totalChars: body.totalChars,
     };
   }
 
@@ -907,14 +1175,30 @@ export class VaultAgentChatView extends ItemView {
       return;
     }
 
+    this.syncLinkedPagesFromInput();
     const activeFile = this.plugin.getActiveFile();
     const activeFileCtx = await this.buildActiveFileContext(activeFile);
+    const effectiveLinkedEntries = this.getEffectiveLinkedDraftFiles(activeFile);
+    const linkedFileContexts = await Promise.all(
+      effectiveLinkedEntries.map((entry) =>
+        this.buildLinkedFileContext(entry.file, entry.heading),
+      ),
+    );
+    const linkedFileRefs: LinkedFileRef[] = linkedFileContexts.map((f) => ({
+      filePath: f.filePath,
+      title: f.title,
+      heading: f.heading,
+    }));
 
-    // Clear composer & consume draft snippets
+    // Clear composer & consume draft snippets / linked pages
+    this.wikilinkSuggest?.close();
     this.inputEl.value = "";
     this.autoResizeInput();
     const attachedSnippets = [...snippets];
+    this.linkedDraftFiles = [];
+    this.dismissedLinkedPaths.clear();
     this.plugin.clearDraftSnippets();
+    this.renderContextTray();
 
     const priorMessages = [...session.messages];
     const resumeSessionId = session.providerSessionIds[session.provider];
@@ -931,6 +1215,8 @@ export class VaultAgentChatView extends ItemView {
       content: userText,
       timestamp: Date.now(),
       activeFilePath: activeFileCtx?.filePath ?? null,
+      linkSourcePath: activeFile && !activeFileCtx ? activeFile.path : undefined,
+      linkedFiles: linkedFileRefs.length > 0 ? linkedFileRefs : undefined,
       snippets: attachedSnippets.length > 0 ? attachedSnippets : undefined,
     };
 
@@ -962,6 +1248,7 @@ export class VaultAgentChatView extends ItemView {
       configDir: this.app.vault.configDir,
       mode: session.mode,
       activeFile: activeFileCtx,
+      linkedFiles: linkedFileContexts,
       snippets: attachedSnippets,
       settings: this.plugin.settings,
       obsidianCliAvailable: this.plugin.obsidianCliPath !== null,

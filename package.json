@@ -1,6 +1,6 @@
 {
   "name": "obsidian-vault-agent",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Multi-provider AI agent sidebar for Obsidian using your local subscription CLIs (Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode) with active-file context, marked text snippet attachments, and Obsidian CLI vault traversal.",
   "main": "main.js",
   "scripts": {

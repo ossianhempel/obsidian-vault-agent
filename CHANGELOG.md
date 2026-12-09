@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 - 2026-12-09
+
+- Chat messages can be selected and copied again. Obsidian turns off text selection across its interface, and the chat now turns it back on.
+
 ## 0.1.4 - 2026-12-09
 
 - Type `/` or `$` in the chat box to pick a skill. The list shows the skills the selected CLI loads (vault, personal and enabled plugin skills) and inserts the name in that CLI's form: `/plugin:skill` for Claude Code, `$skill` for Codex.

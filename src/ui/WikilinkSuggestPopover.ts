@@ -28,7 +28,7 @@ function extractAliases(frontmatter: Record<string, unknown> | undefined): strin
   return [];
 }
 
-function renderHighlightedText(
+export function renderHighlightedText(
   container: HTMLElement,
   text: string,
   ranges: Array<[number, number]>,
@@ -154,6 +154,10 @@ export class WikilinkSuggestPopover {
     }
 
     return false;
+  }
+
+  public isOpen(): boolean {
+    return this.activeTrigger !== null;
   }
 
   public close(): void {

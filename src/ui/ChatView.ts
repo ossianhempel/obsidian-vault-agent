@@ -29,6 +29,10 @@ import type {
 } from "../types";
 import type VaultAgentPlugin from "../main";
 import { WikilinkSuggestPopover } from "./WikilinkSuggestPopover";
+import { SkillSuggestPopover } from "./SkillSuggestPopover";
+import { discoverSkills, type SkillEntry } from "../context/skills";
+
+const SKILL_CACHE_TTL_MS = 30_000;
 
 export const VIEW_TYPE_VAULT_AGENT = "vault-agent-chat-view";
 
@@ -67,6 +71,8 @@ export class VaultAgentChatView extends ItemView {
   private activeTurn: RunningTurn | null = null;
   private activeFileIncludedOverride: boolean | null = null;
   private wikilinkSuggest: WikilinkSuggestPopover | null = null;
+  private skillSuggest: SkillSuggestPopover | null = null;
+  private skillCache: { provider: ProviderId; loadedAt: number; skills: SkillEntry[] } | null = null;
   private linkedDraftFiles: Array<{ file: TFile; heading?: string }> = [];
   private dismissedLinkedPaths = new Set<string>();
   private renderComponent = new Component();
@@ -123,6 +129,8 @@ export class VaultAgentChatView extends ItemView {
     this.stopCurrentTurn();
     this.wikilinkSuggest?.destroy();
     this.wikilinkSuggest = null;
+    this.skillSuggest?.destroy();
+    this.skillSuggest = null;
     if (this.streamRenderTimer !== null) {
       window.clearTimeout(this.streamRenderTimer);
       this.streamRenderTimer = null;
@@ -214,7 +222,7 @@ export class VaultAgentChatView extends ItemView {
       cls: "vault-agent-input",
       attr: {
         placeholder:
-          "Ask about your note, type [[ to link pages, or attach excerpts… (Enter to send, Shift+Enter for newline)",
+          "Ask about your note, type [[ to link pages, / or $ for skills, or attach excerpts… (Enter to send, Shift+Enter for newline)",
         rows: "2",
       },
     });
@@ -231,28 +239,36 @@ export class VaultAgentChatView extends ItemView {
       },
     );
 
+    this.skillSuggest = new SkillSuggestPopover(
+      composerAnchor,
+      this.inputEl,
+      () => this.getSkillsForActiveProvider(),
+      () => this.autoResizeInput(),
+    );
+
     this.inputEl.addEventListener("input", () => {
       this.autoResizeInput();
-      this.wikilinkSuggest?.update();
+      this.updateSuggestions();
       this.syncLinkedPagesFromInput();
     });
 
     this.inputEl.addEventListener("click", () => {
-      this.wikilinkSuggest?.update();
+      this.updateSuggestions();
     });
 
     this.inputEl.addEventListener("keyup", (e: KeyboardEvent) => {
       if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
-        this.wikilinkSuggest?.update();
+        this.updateSuggestions();
       }
     });
 
     this.inputEl.addEventListener("blur", () => {
       this.wikilinkSuggest?.close();
+      this.skillSuggest?.close();
     });
 
     this.inputEl.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (this.wikilinkSuggest?.handleKeyDown(e)) {
+      if (this.wikilinkSuggest?.handleKeyDown(e) || this.skillSuggest?.handleKeyDown(e)) {
         return;
       }
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -1149,6 +1165,33 @@ export class VaultAgentChatView extends ItemView {
     };
   }
 
+  /** Only one suggestion list is open at a time; an open [[ link wins over a skill. */
+  private updateSuggestions(): void {
+    this.wikilinkSuggest?.update();
+    if (this.wikilinkSuggest?.isOpen()) {
+      this.skillSuggest?.close();
+    } else {
+      this.skillSuggest?.update();
+    }
+  }
+
+  private getSkillsForActiveProvider(): SkillEntry[] {
+    const provider = this.plugin.getActiveSession().provider;
+    const now = Date.now();
+    if (
+      !this.skillCache ||
+      this.skillCache.provider !== provider ||
+      now - this.skillCache.loadedAt > SKILL_CACHE_TTL_MS
+    ) {
+      this.skillCache = {
+        provider,
+        loadedAt: now,
+        skills: discoverSkills(provider, this.plugin.getVaultRootPath()),
+      };
+    }
+    return this.skillCache.skills;
+  }
+
   private async handleSend(): Promise<void> {
     if (this.activeTurn) return;
     const rawText = this.inputEl.value.trim();
@@ -1192,6 +1235,7 @@ export class VaultAgentChatView extends ItemView {
 
     // Clear composer & consume draft snippets / linked pages
     this.wikilinkSuggest?.close();
+    this.skillSuggest?.close();
     this.inputEl.value = "";
     this.autoResizeInput();
     const attachedSnippets = [...snippets];
